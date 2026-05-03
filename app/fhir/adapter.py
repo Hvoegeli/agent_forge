@@ -66,9 +66,7 @@ async def get_patient_card(client: FhirClient, *, patient_id: str) -> SourcedRes
     )
     allergies = await client.search("AllergyIntolerance", {"patient": patient_id})
     problems = await client.search("Condition", {"patient": patient_id, "clinical-status": "active"})
-    meds = await client.search(
-        "MedicationRequest", {"patient": patient_id, "status": "active", "_count": 5}
-    )
+    meds = await client.search("MedicationRequest", {"patient": patient_id, "status": "active"})
     vitals = await client.search(
         "Observation",
         {"patient": patient_id, "category": "vital-signs", "_sort": "-date", "_count": 5},

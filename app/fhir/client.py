@@ -13,6 +13,7 @@ stack uses a dev cert.
 import time
 import uuid
 from pathlib import Path
+from urllib.parse import urljoin
 
 import httpx
 import jwt
@@ -113,9 +114,31 @@ class FhirClient:
         return resp.json()
 
     async def search(self, resource: str, params: dict) -> list[dict]:
-        """Search a FHIR resource. Returns the entries as a flat list of resources."""
+        """Search a FHIR resource. Returns every resource from all Bundle pages."""
+        resources: list[dict] = []
         bundle = await self.get(resource, params=params)
-        return [entry["resource"] for entry in bundle.get("entry", [])]
+
+        while True:
+            resources.extend(entry["resource"] for entry in bundle.get("entry", []))
+            next_url = _bundle_next_url(bundle)
+            if not next_url:
+                return resources
+
+            token = await self._ensure_token()
+            resp = await self._http.get(
+                urljoin(f"{settings.openemr_fhir_base_url.rstrip('/')}/", next_url),
+                headers={"Authorization": f"Bearer {token}", "Accept": "application/fhir+json"},
+            )
+            resp.raise_for_status()
+            bundle = resp.json()
 
     async def aclose(self) -> None:
         await self._http.aclose()
+
+
+def _bundle_next_url(bundle: dict) -> str | None:
+    """Return the next-page URL from a FHIR search Bundle, if present."""
+    for link in bundle.get("link", []):
+        if link.get("relation") == "next" and link.get("url"):
+            return link["url"]
+    return None
