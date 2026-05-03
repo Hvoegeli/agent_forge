@@ -1,4 +1,7 @@
-import pytest
+import asyncio
+import os
+
+os.environ.setdefault("ANTHROPIC_API_KEY", "test-key")
 
 from app.fhir.adapter import get_patient_card
 
@@ -29,11 +32,10 @@ class StubClient:
         return []
 
 
-@pytest.mark.asyncio
-async def test_patient_card_does_not_cap_active_medications() -> None:
+def test_patient_card_does_not_cap_active_medications() -> None:
     client = StubClient()
 
-    result = await get_patient_card(client, patient_id="patient-1")  # type: ignore[arg-type]
+    result = asyncio.run(get_patient_card(client, patient_id="patient-1"))  # type: ignore[arg-type]
 
     assert len(result["data"]["active_medications"]) == 6
     assert ("MedicationRequest", {"patient": "patient-1", "status": "active"}) in client.search_calls
