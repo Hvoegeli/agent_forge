@@ -11,6 +11,10 @@ from typing import TypedDict
 from app.fhir.client import FhirClient
 
 
+class PatientAccessDeniedError(PermissionError):
+    """Raised when a caller requests a patient outside their authorized panel."""
+
+
 class SourcedResult(TypedDict):
     data: dict | list
     sources: list[str]
@@ -19,6 +23,12 @@ class SourcedResult(TypedDict):
 def _ref(resource: dict) -> str:
     """Format a FHIR resource as a citation reference, e.g. 'Patient/123'."""
     return f"{resource['resourceType']}/{resource['id']}"
+
+
+def _ensure_patient_access(patient_id: str, doctor_panel_ids: list[str] | None) -> None:
+    """Enforce caller panel membership when a panel context is provided."""
+    if doctor_panel_ids is not None and patient_id not in doctor_panel_ids:
+        raise PatientAccessDeniedError(f"Patient/{patient_id} is outside the caller's panel")
 
 
 async def resolve_patient(
@@ -37,7 +47,7 @@ async def resolve_patient(
     # bed and MRN paths are TODO once we have demo data shaped.
     matches = await client.search("Patient", {"family": query, "_count": 5})
 
-    if doctor_panel_ids:
+    if doctor_panel_ids is not None:
         matches = [p for p in matches if p["id"] in doctor_panel_ids]
 
     if not matches:
@@ -57,8 +67,15 @@ async def resolve_patient(
     }
 
 
-async def get_patient_card(client: FhirClient, *, patient_id: str) -> SourcedResult:
+async def get_patient_card(
+    client: FhirClient,
+    *,
+    patient_id: str,
+    doctor_panel_ids: list[str] | None = None,
+) -> SourcedResult:
     """Fetch the structured data that powers the right-side patient card."""
+    _ensure_patient_access(patient_id, doctor_panel_ids)
+
     patient = await client.get(f"Patient/{patient_id}")
 
     encounters = await client.search(
