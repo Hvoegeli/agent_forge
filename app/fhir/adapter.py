@@ -11,6 +11,10 @@ from typing import TypedDict
 from app.fhir.client import FhirClient
 
 
+class PatientAccessDeniedError(PermissionError):
+    """Raised when a requested patient is outside the caller's authorized panel."""
+
+
 class SourcedResult(TypedDict):
     data: dict | list
     sources: list[str]
@@ -21,11 +25,16 @@ def _ref(resource: dict) -> str:
     return f"{resource['resourceType']}/{resource['id']}"
 
 
+def _ensure_patient_access(patient_id: str, doctor_panel_ids: list[str] | None) -> None:
+    if doctor_panel_ids is None or patient_id not in set(doctor_panel_ids):
+        raise PatientAccessDeniedError(f"Patient/{patient_id} is outside the caller's panel")
+
+
 async def resolve_patient(
     client: FhirClient,
     *,
     query: str,
-    doctor_panel_ids: list[str] | None = None,
+    doctor_panel_ids: list[str],
 ) -> SourcedResult:
     """Resolve a free-text patient reference (bed number, last name, MRN) to a Patient.
 
@@ -35,10 +44,15 @@ async def resolve_patient(
     # Try MRN first (most precise), then last name, then bed number lookup
     # via the related Encounter.location. For now this is a simple name search;
     # bed and MRN paths are TODO once we have demo data shaped.
-    matches = await client.search("Patient", {"family": query, "_count": 5})
+    if not doctor_panel_ids:
+        return {"data": {"found": False, "query": query}, "sources": []}
 
-    if doctor_panel_ids:
-        matches = [p for p in matches if p["id"] in doctor_panel_ids]
+    panel = set(doctor_panel_ids)
+    matches = await client.search(
+        "Patient",
+        {"family": query, "_id": ",".join(doctor_panel_ids), "_count": len(doctor_panel_ids)},
+    )
+    matches = [p for p in matches if p["id"] in panel]
 
     if not matches:
         return {"data": {"found": False, "query": query}, "sources": []}
@@ -57,8 +71,15 @@ async def resolve_patient(
     }
 
 
-async def get_patient_card(client: FhirClient, *, patient_id: str) -> SourcedResult:
+async def get_patient_card(
+    client: FhirClient,
+    *,
+    patient_id: str,
+    doctor_panel_ids: list[str],
+) -> SourcedResult:
     """Fetch the structured data that powers the right-side patient card."""
+    _ensure_patient_access(patient_id, doctor_panel_ids)
+
     patient = await client.get(f"Patient/{patient_id}")
 
     encounters = await client.search(
@@ -66,9 +87,7 @@ async def get_patient_card(client: FhirClient, *, patient_id: str) -> SourcedRes
     )
     allergies = await client.search("AllergyIntolerance", {"patient": patient_id})
     problems = await client.search("Condition", {"patient": patient_id, "clinical-status": "active"})
-    meds = await client.search(
-        "MedicationRequest", {"patient": patient_id, "status": "active", "_count": 5}
-    )
+    meds = await client.search("MedicationRequest", {"patient": patient_id, "status": "active"})
     vitals = await client.search(
         "Observation",
         {"patient": patient_id, "category": "vital-signs", "_sort": "-date", "_count": 5},
