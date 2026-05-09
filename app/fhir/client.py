@@ -13,6 +13,7 @@ stack uses a dev cert.
 import time
 import uuid
 from pathlib import Path
+from urllib.parse import urljoin
 
 import httpx
 import jwt
@@ -112,10 +113,49 @@ class FhirClient:
         resp.raise_for_status()
         return resp.json()
 
-    async def search(self, resource: str, params: dict) -> list[dict]:
-        """Search a FHIR resource. Returns the entries as a flat list of resources."""
+    async def search(
+        self,
+        resource: str,
+        params: dict,
+        *,
+        max_results: int | None = None,
+    ) -> list[dict]:
+        """Search a FHIR resource and return resources from Bundle pages."""
+        if max_results is not None and max_results <= 0:
+            return []
+
+        resources: list[dict] = []
         bundle = await self.get(resource, params=params)
-        return [entry["resource"] for entry in bundle.get("entry", [])]
+
+        seen_next_urls: set[str] = set()
+        while True:
+            for entry in bundle.get("entry", []):
+                resources.append(entry["resource"])
+                if max_results is not None and len(resources) >= max_results:
+                    return resources
+
+            next_url = _bundle_next_url(bundle)
+            if not next_url:
+                return resources
+            if next_url in seen_next_urls:
+                raise RuntimeError(f"FHIR pagination loop detected at {next_url}")
+            seen_next_urls.add(next_url)
+
+            token = await self._ensure_token()
+            resp = await self._http.get(
+                urljoin(f"{settings.openemr_fhir_base_url.rstrip('/')}/", next_url),
+                headers={"Authorization": f"Bearer {token}", "Accept": "application/fhir+json"},
+            )
+            resp.raise_for_status()
+            bundle = resp.json()
 
     async def aclose(self) -> None:
         await self._http.aclose()
+
+
+def _bundle_next_url(bundle: dict) -> str | None:
+    """Return the next-page URL from a FHIR search Bundle, if present."""
+    for link in bundle.get("link", []):
+        if link.get("relation") == "next" and link.get("url"):
+            return link["url"]
+    return None
