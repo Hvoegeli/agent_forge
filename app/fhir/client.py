@@ -6,8 +6,8 @@ Uses SMART-on-FHIR Backend Services auth (`private_key_jwt`):
   3. Get a system-level access token.
   4. Cache it until ~30s before expiry, then refresh.
 
-Self-signed cert verification is disabled because the local OpenEMR docker
-stack uses a dev cert.
+TLS verification is enabled by default. The local OpenEMR docker stack uses a
+self-signed dev cert, so set OPENEMR_TLS_VERIFY=false only for that environment.
 """
 
 import time
@@ -44,7 +44,7 @@ class FhirClient:
     def __init__(self) -> None:
         self._token: str | None = None
         self._token_expires_at: float = 0.0
-        self._http = httpx.AsyncClient(verify=False, timeout=30)
+        self._http = httpx.AsyncClient(verify=settings.openemr_tls_verify, timeout=30)
         self._private_key: bytes | None = None
 
     def _load_private_key(self) -> bytes:
