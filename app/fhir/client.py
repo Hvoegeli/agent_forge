@@ -13,6 +13,7 @@ stack uses a dev cert.
 import time
 import uuid
 from pathlib import Path
+from urllib.parse import urljoin, urlparse
 
 import httpx
 import jwt
@@ -36,6 +37,8 @@ SCOPES = " ".join(
         "system/Practitioner.read",
     ]
 )
+
+MAX_SEARCH_PAGES = 100
 
 
 class FhirClient:
@@ -104,6 +107,9 @@ class FhirClient:
         """GET a single FHIR resource. `path` is e.g. 'Patient/123'."""
         token = await self._ensure_token()
         url = f"{settings.openemr_fhir_base_url.rstrip('/')}/{path.lstrip('/')}"
+        return await self._get_url(url, token=token, params=params)
+
+    async def _get_url(self, url: str, *, token: str, params: dict | None = None) -> dict:
         resp = await self._http.get(
             url,
             params=params,
@@ -114,8 +120,38 @@ class FhirClient:
 
     async def search(self, resource: str, params: dict) -> list[dict]:
         """Search a FHIR resource. Returns the entries as a flat list of resources."""
-        bundle = await self.get(resource, params=params)
-        return [entry["resource"] for entry in bundle.get("entry", [])]
+        token = await self._ensure_token()
+        next_url: str | None = f"{settings.openemr_fhir_base_url.rstrip('/')}/{resource.lstrip('/')}"
+        next_params: dict | None = params
+        resources: list[dict] = []
+        pages_seen = 0
+
+        while next_url:
+            pages_seen += 1
+            if pages_seen > MAX_SEARCH_PAGES:
+                raise RuntimeError(f"FHIR search for {resource} exceeded {MAX_SEARCH_PAGES} pages")
+
+            bundle = await self._get_url(next_url, token=token, params=next_params)
+            resources.extend(entry["resource"] for entry in bundle.get("entry", []))
+
+            next_url = self._next_link(bundle)
+            next_params = None
+
+        return resources
+
+    def _next_link(self, bundle: dict) -> str | None:
+        for link in bundle.get("link", []):
+            if link.get("relation") == "next" and link.get("url"):
+                return self._validate_search_page_url(link["url"])
+        return None
+
+    def _validate_search_page_url(self, url: str) -> str:
+        normalized_url = urljoin(settings.openemr_fhir_base_url.rstrip("/") + "/", url)
+        base = urlparse(settings.openemr_fhir_base_url)
+        page = urlparse(normalized_url)
+        if (page.scheme, page.netloc) != (base.scheme, base.netloc):
+            raise RuntimeError(f"FHIR search returned off-server pagination link: {url}")
+        return normalized_url
 
     async def aclose(self) -> None:
         await self._http.aclose()
