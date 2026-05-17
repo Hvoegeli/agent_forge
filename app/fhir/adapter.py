@@ -11,6 +11,10 @@ from typing import TypedDict
 from app.fhir.client import FhirClient
 
 
+class PatientAccessError(PermissionError):
+    """Raised when a caller requests a patient outside their authorized panel."""
+
+
 class SourcedResult(TypedDict):
     data: dict | list
     sources: list[str]
@@ -25,20 +29,26 @@ async def resolve_patient(
     client: FhirClient,
     *,
     query: str,
-    doctor_panel_ids: list[str] | None = None,
+    doctor_panel_ids: list[str],
 ) -> SourcedResult:
     """Resolve a free-text patient reference (bed number, last name, MRN) to a Patient.
 
     Returns the best match with an `alternatives` list when ambiguous so the
     agent can ask the doctor to disambiguate rather than guessing.
     """
+    if not doctor_panel_ids:
+        return {"data": {"found": False, "query": query}, "sources": []}
+
+    panel_ids = set(doctor_panel_ids)
+
     # Try MRN first (most precise), then last name, then bed number lookup
     # via the related Encounter.location. For now this is a simple name search;
     # bed and MRN paths are TODO once we have demo data shaped.
-    matches = await client.search("Patient", {"family": query, "_count": 5})
-
-    if doctor_panel_ids:
-        matches = [p for p in matches if p["id"] in doctor_panel_ids]
+    matches = await client.search(
+        "Patient",
+        {"family": query, "_id": ",".join(doctor_panel_ids), "_count": 5},
+    )
+    matches = [p for p in matches if p.get("id") in panel_ids]
 
     if not matches:
         return {"data": {"found": False, "query": query}, "sources": []}
@@ -57,8 +67,16 @@ async def resolve_patient(
     }
 
 
-async def get_patient_card(client: FhirClient, *, patient_id: str) -> SourcedResult:
+async def get_patient_card(
+    client: FhirClient,
+    *,
+    patient_id: str,
+    doctor_panel_ids: list[str],
+) -> SourcedResult:
     """Fetch the structured data that powers the right-side patient card."""
+    if patient_id not in set(doctor_panel_ids):
+        raise PatientAccessError(f"Patient {patient_id} is not in the caller's authorized panel.")
+
     patient = await client.get(f"Patient/{patient_id}")
 
     encounters = await client.search(
