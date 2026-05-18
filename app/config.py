@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     openemr_client_secret: str | None = None
     openemr_private_key_path: str = "secrets/agent_key.pem"
     openemr_kid: str = "agent_forge_key_1"
+    openemr_verify_ssl: bool | None = None
 
     # App database
     database_url: str = "postgresql://agent_forge:dev@localhost:5432/agent_forge"
