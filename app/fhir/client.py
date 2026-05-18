@@ -6,13 +6,14 @@ Uses SMART-on-FHIR Backend Services auth (`private_key_jwt`):
   3. Get a system-level access token.
   4. Cache it until ~30s before expiry, then refresh.
 
-Self-signed cert verification is disabled because the local OpenEMR docker
-stack uses a dev cert.
+TLS verification is enabled by default, except for the local OpenEMR docker
+stack that serves a self-signed development certificate on localhost.
 """
 
 import time
 import uuid
 from pathlib import Path
+from urllib.parse import urlparse
 
 import httpx
 import jwt
@@ -37,6 +38,23 @@ SCOPES = " ".join(
     ]
 )
 
+_LOCAL_OPENEMR_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def _is_local_url(url: str) -> bool:
+    hostname = urlparse(url).hostname
+    return hostname in _LOCAL_OPENEMR_HOSTS
+
+
+def _openemr_verify_ssl() -> bool:
+    if settings.openemr_verify_ssl is not None:
+        return settings.openemr_verify_ssl
+
+    return not (
+        _is_local_url(settings.openemr_fhir_base_url)
+        and _is_local_url(settings.openemr_oauth_token_url)
+    )
+
 
 class FhirClient:
     """Async client for OpenEMR's FHIR R4 API with private_key_jwt auth."""
@@ -44,7 +62,7 @@ class FhirClient:
     def __init__(self) -> None:
         self._token: str | None = None
         self._token_expires_at: float = 0.0
-        self._http = httpx.AsyncClient(verify=False, timeout=30)
+        self._http = httpx.AsyncClient(verify=_openemr_verify_ssl(), timeout=30)
         self._private_key: bytes | None = None
 
     def _load_private_key(self) -> bytes:
