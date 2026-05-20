@@ -29,8 +29,9 @@ async def resolve_patient(
 ) -> SourcedResult:
     """Resolve a free-text patient reference (bed number, last name, MRN) to a Patient.
 
-    Returns the best match with an `alternatives` list when ambiguous so the
-    agent can ask the doctor to disambiguate rather than guessing.
+    Returns a single match when the query resolves unambiguously. If multiple
+    patients match, the agent must ask the doctor to disambiguate before any
+    chart data is fetched.
     """
     # Try MRN first (most precise), then last name, then bed number lookup
     # via the related Encounter.location. For now this is a simple name search;
@@ -43,15 +44,24 @@ async def resolve_patient(
     if not matches:
         return {"data": {"found": False, "query": query}, "sources": []}
 
+    if len(matches) > 1:
+        return {
+            "data": {
+                "found": False,
+                "query": query,
+                "ambiguous": True,
+                "alternatives": [_patient_candidate(p) for p in matches],
+            },
+            "sources": [_ref(p) for p in matches],
+        }
+
     best = matches[0]
     return {
         "data": {
             "found": True,
             "patient_id": best["id"],
             "name": _format_name(best),
-            "alternatives": [
-                {"patient_id": p["id"], "name": _format_name(p)} for p in matches[1:]
-            ],
+            "alternatives": [],
         },
         "sources": [_ref(p) for p in matches],
     }
@@ -107,6 +117,10 @@ def _format_name(patient: dict) -> str:
     given = " ".join(name.get("given", []))
     family = name.get("family", "")
     return f"{given} {family}".strip() or "(unknown)"
+
+
+def _patient_candidate(patient: dict) -> dict:
+    return {"patient_id": patient["id"], "name": _format_name(patient)}
 
 
 def _calc_age(birth_date: str | None) -> int | None:
