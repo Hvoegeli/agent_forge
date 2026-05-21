@@ -1,8 +1,7 @@
+import asyncio
 import os
 
 os.environ.setdefault("ANTHROPIC_API_KEY", "test-key")
-
-import pytest
 
 from app.fhir.client import FhirClient
 
@@ -15,8 +14,7 @@ class BundleClient(FhirClient):
         return self.bundle
 
 
-@pytest.mark.asyncio
-async def test_search_skips_bundle_entries_without_resource() -> None:
+def test_search_skips_bundle_entries_without_resource() -> None:
     client = BundleClient(
         {
             "entry": [
@@ -28,6 +26,6 @@ async def test_search_skips_bundle_entries_without_resource() -> None:
         }
     )
 
-    assert await client.search("Patient", {"_count": 5}) == [
+    assert asyncio.run(client.search("Patient", {"_count": 5})) == [
         {"resourceType": "Patient", "id": "patient-1"}
     ]

@@ -1,3 +1,4 @@
+import asyncio
 import os
 
 os.environ.setdefault("ANTHROPIC_API_KEY", "test-key")
@@ -65,15 +66,13 @@ class PatientCardClient:
         return resources[resource]
 
 
-@pytest.mark.asyncio
-async def test_get_patient_card_rejects_invalid_patient_id_before_request() -> None:
+def test_get_patient_card_rejects_invalid_patient_id_before_request() -> None:
     with pytest.raises(ValueError, match="Invalid FHIR patient_id"):
-        await get_patient_card(NoCallClient(), patient_id="../metadata")
+        asyncio.run(get_patient_card(NoCallClient(), patient_id="../metadata"))
 
 
-@pytest.mark.asyncio
-async def test_get_patient_card_tolerates_empty_coding_and_partial_birthdate() -> None:
-    result = await get_patient_card(PatientCardClient(), patient_id="pat-1")
+def test_get_patient_card_tolerates_empty_coding_and_partial_birthdate() -> None:
+    result = asyncio.run(get_patient_card(PatientCardClient(), patient_id="pat-1"))
 
     assert result["data"]["name"] == "(unknown)"
     assert result["data"]["age"] is None
