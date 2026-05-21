@@ -6,9 +6,12 @@ node downstream rejects any agent claim not backed by a source ID from a
 tool call in the same conversation.
 """
 
+import re
 from typing import TypedDict
 
 from app.fhir.client import FhirClient
+
+FHIR_ID_RE = re.compile(r"[A-Za-z0-9\-.]{1,64}")
 
 
 class SourcedResult(TypedDict):
@@ -19,6 +22,13 @@ class SourcedResult(TypedDict):
 def _ref(resource: dict) -> str:
     """Format a FHIR resource as a citation reference, e.g. 'Patient/123'."""
     return f"{resource['resourceType']}/{resource['id']}"
+
+
+def _validate_fhir_id(resource_id: str, *, field_name: str = "resource_id") -> str:
+    """Validate a FHIR id before it is interpolated into a URL path."""
+    if not FHIR_ID_RE.fullmatch(resource_id):
+        raise ValueError(f"Invalid FHIR {field_name}: {resource_id!r}")
+    return resource_id
 
 
 async def resolve_patient(
@@ -59,6 +69,7 @@ async def resolve_patient(
 
 async def get_patient_card(client: FhirClient, *, patient_id: str) -> SourcedResult:
     """Fetch the structured data that powers the right-side patient card."""
+    patient_id = _validate_fhir_id(patient_id, field_name="patient_id")
     patient = await client.get(f"Patient/{patient_id}")
 
     encounters = await client.search(
@@ -114,17 +125,51 @@ def _calc_age(birth_date: str | None) -> int | None:
         return None
     from datetime import date
 
-    born = date.fromisoformat(birth_date)
+    # FHIR date allows partial values (YYYY or YYYY-MM); omit age rather than
+    # crashing or showing a misleading value when the exact day is unknown.
+    if len(birth_date) != 10:
+        return None
+
+    try:
+        born = date.fromisoformat(birth_date)
+    except ValueError:
+        return None
+
     today = date.today()
     return today.year - born.year - ((today.month, today.day) < (born.month, born.day))
+
+
+def _codeable_text(value: dict | None) -> str | None:
+    if not isinstance(value, dict):
+        return None
+
+    if value.get("text"):
+        return value["text"]
+
+    for coding in value.get("coding") or []:
+        if isinstance(coding, dict) and coding.get("display"):
+            return coding["display"]
+
+    return None
+
+
+def _first_codeable_text(values: list | None) -> str | None:
+    for value in values or []:
+        text = _codeable_text(value)
+        if text:
+            return text
+    return None
 
 
 def _format_allergy(a: dict) -> dict:
     return {
         "id": a["id"],
-        "substance": (a.get("code", {}).get("text"))
-        or (a.get("code", {}).get("coding", [{}])[0].get("display")),
-        "reaction": [r.get("manifestation", [{}])[0].get("text") for r in a.get("reaction", [])],
+        "substance": _codeable_text(a.get("code")),
+        "reaction": [
+            _first_codeable_text(r.get("manifestation"))
+            for r in a.get("reaction", [])
+            if isinstance(r, dict)
+        ],
         "severity": a.get("criticality"),
     }
 
@@ -132,8 +177,7 @@ def _format_allergy(a: dict) -> dict:
 def _format_condition(c: dict) -> dict:
     return {
         "id": c["id"],
-        "name": (c.get("code", {}).get("text"))
-        or (c.get("code", {}).get("coding", [{}])[0].get("display")),
+        "name": _codeable_text(c.get("code")),
         "onset": c.get("onsetDateTime"),
     }
 
@@ -142,15 +186,14 @@ def _format_med(m: dict) -> dict:
     dosage = (m.get("dosageInstruction") or [{}])[0]
     return {
         "id": m["id"],
-        "drug": (m.get("medicationCodeableConcept", {}).get("text"))
-        or (m.get("medicationCodeableConcept", {}).get("coding", [{}])[0].get("display")),
+        "drug": _codeable_text(m.get("medicationCodeableConcept")),
         "dose_text": dosage.get("text"),
         "started": m.get("authoredOn"),
     }
 
 
 def _format_vital(v: dict) -> dict:
-    code = v.get("code", {}).get("coding", [{}])[0].get("display") or v.get("code", {}).get("text")
+    code = _codeable_text(v.get("code"))
     return {
         "id": v["id"],
         "name": code,

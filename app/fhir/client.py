@@ -115,7 +115,12 @@ class FhirClient:
     async def search(self, resource: str, params: dict) -> list[dict]:
         """Search a FHIR resource. Returns the entries as a flat list of resources."""
         bundle = await self.get(resource, params=params)
-        return [entry["resource"] for entry in bundle.get("entry", [])]
+        resources = []
+        for entry in bundle.get("entry", []):
+            resource_entry = entry.get("resource")
+            if isinstance(resource_entry, dict):
+                resources.append(resource_entry)
+        return resources
 
     async def aclose(self) -> None:
         await self._http.aclose()
