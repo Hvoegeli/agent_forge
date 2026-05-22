@@ -25,7 +25,7 @@ async def resolve_patient(
     client: FhirClient,
     *,
     query: str,
-    doctor_panel_ids: list[str] | None = None,
+    doctor_panel_ids: list[str],
 ) -> SourcedResult:
     """Resolve a free-text patient reference (bed number, last name, MRN) to a Patient.
 
@@ -35,13 +35,26 @@ async def resolve_patient(
     # Try MRN first (most precise), then last name, then bed number lookup
     # via the related Encounter.location. For now this is a simple name search;
     # bed and MRN paths are TODO once we have demo data shaped.
-    matches = await client.search("Patient", {"family": query, "_count": 5})
+    matches = await client.search("Patient", {"family": query, "_count": 5}, max_results=5)
 
-    if doctor_panel_ids:
-        matches = [p for p in matches if p["id"] in doctor_panel_ids]
+    panel_ids = set(doctor_panel_ids)
+    matches = [p for p in matches if p["id"] in panel_ids]
 
     if not matches:
         return {"data": {"found": False, "query": query}, "sources": []}
+
+    if len(matches) > 1:
+        return {
+            "data": {
+                "found": False,
+                "ambiguous": True,
+                "query": query,
+                "alternatives": [
+                    {"patient_id": p["id"], "name": _format_name(p)} for p in matches
+                ],
+            },
+            "sources": [_ref(p) for p in matches],
+        }
 
     best = matches[0]
     return {
@@ -57,21 +70,32 @@ async def resolve_patient(
     }
 
 
-async def get_patient_card(client: FhirClient, *, patient_id: str) -> SourcedResult:
+async def get_patient_card(
+    client: FhirClient, *, patient_id: str, doctor_panel_ids: list[str]
+) -> SourcedResult:
     """Fetch the structured data that powers the right-side patient card."""
+    if patient_id not in set(doctor_panel_ids):
+        return {
+            "data": {"error": "not_authorized", "patient_id": patient_id},
+            "sources": [],
+        }
+
     patient = await client.get(f"Patient/{patient_id}")
 
     encounters = await client.search(
-        "Encounter", {"patient": patient_id, "status": "in-progress", "_count": 1}
+        "Encounter",
+        {"patient": patient_id, "status": "in-progress", "_count": 1},
+        max_results=1,
     )
     allergies = await client.search("AllergyIntolerance", {"patient": patient_id})
     problems = await client.search("Condition", {"patient": patient_id, "clinical-status": "active"})
     meds = await client.search(
-        "MedicationRequest", {"patient": patient_id, "status": "active", "_count": 5}
+        "MedicationRequest", {"patient": patient_id, "status": "active"}
     )
     vitals = await client.search(
         "Observation",
         {"patient": patient_id, "category": "vital-signs", "_sort": "-date", "_count": 5},
+        max_results=5,
     )
 
     sources = (
@@ -119,12 +143,19 @@ def _calc_age(birth_date: str | None) -> int | None:
     return today.year - born.year - ((today.month, today.day) < (born.month, born.day))
 
 
+def _coding_text(code: dict | None) -> str | None:
+    code = code or {}
+    coding = code.get("coding") or [{}]
+    return code.get("text") or coding[0].get("display")
+
+
 def _format_allergy(a: dict) -> dict:
     return {
         "id": a["id"],
-        "substance": (a.get("code", {}).get("text"))
-        or (a.get("code", {}).get("coding", [{}])[0].get("display")),
-        "reaction": [r.get("manifestation", [{}])[0].get("text") for r in a.get("reaction", [])],
+        "substance": _coding_text(a.get("code")),
+        "reaction": [
+            (r.get("manifestation") or [{}])[0].get("text") for r in a.get("reaction", [])
+        ],
         "severity": a.get("criticality"),
     }
 
@@ -132,8 +163,7 @@ def _format_allergy(a: dict) -> dict:
 def _format_condition(c: dict) -> dict:
     return {
         "id": c["id"],
-        "name": (c.get("code", {}).get("text"))
-        or (c.get("code", {}).get("coding", [{}])[0].get("display")),
+        "name": _coding_text(c.get("code")),
         "onset": c.get("onsetDateTime"),
     }
 
@@ -142,15 +172,14 @@ def _format_med(m: dict) -> dict:
     dosage = (m.get("dosageInstruction") or [{}])[0]
     return {
         "id": m["id"],
-        "drug": (m.get("medicationCodeableConcept", {}).get("text"))
-        or (m.get("medicationCodeableConcept", {}).get("coding", [{}])[0].get("display")),
+        "drug": _coding_text(m.get("medicationCodeableConcept")),
         "dose_text": dosage.get("text"),
         "started": m.get("authoredOn"),
     }
 
 
 def _format_vital(v: dict) -> dict:
-    code = v.get("code", {}).get("coding", [{}])[0].get("display") or v.get("code", {}).get("text")
+    code = _coding_text(v.get("code"))
     return {
         "id": v["id"],
         "name": code,

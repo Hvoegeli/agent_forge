@@ -13,6 +13,7 @@ stack uses a dev cert.
 import time
 import uuid
 from pathlib import Path
+from urllib.parse import urlparse
 
 import httpx
 import jwt
@@ -103,7 +104,10 @@ class FhirClient:
     async def get(self, path: str, params: dict | None = None) -> dict:
         """GET a single FHIR resource. `path` is e.g. 'Patient/123'."""
         token = await self._ensure_token()
-        url = f"{settings.openemr_fhir_base_url.rstrip('/')}/{path.lstrip('/')}"
+        if urlparse(path).scheme in {"http", "https"}:
+            url = path
+        else:
+            url = f"{settings.openemr_fhir_base_url.rstrip('/')}/{path.lstrip('/')}"
         resp = await self._http.get(
             url,
             params=params,
@@ -112,10 +116,42 @@ class FhirClient:
         resp.raise_for_status()
         return resp.json()
 
-    async def search(self, resource: str, params: dict) -> list[dict]:
+    async def search(
+        self, resource: str, params: dict, *, max_results: int | None = None
+    ) -> list[dict]:
         """Search a FHIR resource. Returns the entries as a flat list of resources."""
-        bundle = await self.get(resource, params=params)
-        return [entry["resource"] for entry in bundle.get("entry", [])]
+        results: list[dict] = []
+        next_path: str | None = resource
+        next_params: dict | None = dict(params)
+        seen_pages: set[str] = set()
+
+        while next_path:
+            bundle = await self.get(next_path, params=next_params)
+
+            for entry in bundle.get("entry", []):
+                found = entry.get("resource")
+                if found is None:
+                    continue
+                results.append(found)
+                if max_results is not None and len(results) >= max_results:
+                    return results
+
+            next_url = next(
+                (
+                    link.get("url")
+                    for link in bundle.get("link", [])
+                    if link.get("relation") == "next"
+                ),
+                None,
+            )
+            if not next_url or next_url in seen_pages:
+                break
+
+            seen_pages.add(next_url)
+            next_path = next_url
+            next_params = None
+
+        return results
 
     async def aclose(self) -> None:
         await self._http.aclose()

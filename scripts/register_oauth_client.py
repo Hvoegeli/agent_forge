@@ -11,6 +11,7 @@ client_secret auth. This script:
 Run: uv run python scripts/register_oauth_client.py
 """
 
+import argparse
 import base64
 import json
 import sys
@@ -61,7 +62,16 @@ def generate_keypair() -> tuple[rsa.RSAPrivateKey, dict]:
     return private_key, {"keys": [jwk]}
 
 
-def save_keys(private_key: rsa.RSAPrivateKey, jwks: dict) -> None:
+def save_keys(private_key: rsa.RSAPrivateKey, jwks: dict, *, force: bool = False) -> None:
+    existing_paths = [path for path in (KEY_PATH, JWKS_PATH) if path.exists()]
+    if existing_paths and not force:
+        existing = ", ".join(str(path) for path in existing_paths)
+        raise SystemExit(
+            "Refusing to overwrite existing OAuth key material: "
+            f"{existing}. Reusing a registered client requires the original key; "
+            "move these files aside or rerun with --force to intentionally replace them."
+        )
+
     KEY_PATH.parent.mkdir(parents=True, exist_ok=True)
     KEY_PATH.write_bytes(
         private_key.private_bytes(
@@ -92,10 +102,21 @@ def register(jwks: dict) -> dict:
     return resp.json()
 
 
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="overwrite existing local key material and register a new client key",
+    )
+    return parser.parse_args()
+
+
 def main() -> None:
+    args = parse_args()
     print("Generating RSA keypair...")
     private_key, jwks = generate_keypair()
-    save_keys(private_key, jwks)
+    save_keys(private_key, jwks, force=args.force)
     print(f"  private key  → {KEY_PATH}")
     print(f"  jwks         → {JWKS_PATH}")
 
