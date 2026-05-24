@@ -8,7 +8,7 @@ tool call in the same conversation.
 
 from typing import TypedDict
 
-from app.fhir.client import FhirClient
+from app.fhir.client import FhirClient, validate_fhir_id
 
 
 class SourcedResult(TypedDict):
@@ -59,15 +59,18 @@ async def resolve_patient(
 
 async def get_patient_card(client: FhirClient, *, patient_id: str) -> SourcedResult:
     """Fetch the structured data that powers the right-side patient card."""
+    patient_id = validate_fhir_id(patient_id, field_name="patient_id")
     patient = await client.get(f"Patient/{patient_id}")
 
     encounters = await client.search(
         "Encounter", {"patient": patient_id, "status": "in-progress", "_count": 1}
     )
-    allergies = await client.search("AllergyIntolerance", {"patient": patient_id})
-    problems = await client.search("Condition", {"patient": patient_id, "clinical-status": "active"})
+    allergies = await client.search("AllergyIntolerance", {"patient": patient_id}, all_pages=True)
+    problems = await client.search(
+        "Condition", {"patient": patient_id, "clinical-status": "active"}, all_pages=True
+    )
     meds = await client.search(
-        "MedicationRequest", {"patient": patient_id, "status": "active", "_count": 5}
+        "MedicationRequest", {"patient": patient_id, "status": "active"}, all_pages=True
     )
     vitals = await client.search(
         "Observation",
@@ -114,17 +117,37 @@ def _calc_age(birth_date: str | None) -> int | None:
         return None
     from datetime import date
 
-    born = date.fromisoformat(birth_date)
+    try:
+        born = date.fromisoformat(birth_date)
+    except ValueError:
+        return None
     today = date.today()
     return today.year - born.year - ((today.month, today.day) < (born.month, born.day))
+
+
+def _codeable_concept_text(concept: dict | None) -> str | None:
+    if not isinstance(concept, dict):
+        return None
+    if concept.get("text"):
+        return concept["text"]
+    for coding in concept.get("coding") or []:
+        if isinstance(coding, dict) and coding.get("display"):
+            return coding["display"]
+    return None
+
+
+def _reaction_text(reaction: dict) -> str | None:
+    manifestations = reaction.get("manifestation") or []
+    if not manifestations:
+        return None
+    return _codeable_concept_text(manifestations[0])
 
 
 def _format_allergy(a: dict) -> dict:
     return {
         "id": a["id"],
-        "substance": (a.get("code", {}).get("text"))
-        or (a.get("code", {}).get("coding", [{}])[0].get("display")),
-        "reaction": [r.get("manifestation", [{}])[0].get("text") for r in a.get("reaction", [])],
+        "substance": _codeable_concept_text(a.get("code")),
+        "reaction": [_reaction_text(r) for r in a.get("reaction", []) if isinstance(r, dict)],
         "severity": a.get("criticality"),
     }
 
@@ -132,8 +155,7 @@ def _format_allergy(a: dict) -> dict:
 def _format_condition(c: dict) -> dict:
     return {
         "id": c["id"],
-        "name": (c.get("code", {}).get("text"))
-        or (c.get("code", {}).get("coding", [{}])[0].get("display")),
+        "name": _codeable_concept_text(c.get("code")),
         "onset": c.get("onsetDateTime"),
     }
 
@@ -142,15 +164,14 @@ def _format_med(m: dict) -> dict:
     dosage = (m.get("dosageInstruction") or [{}])[0]
     return {
         "id": m["id"],
-        "drug": (m.get("medicationCodeableConcept", {}).get("text"))
-        or (m.get("medicationCodeableConcept", {}).get("coding", [{}])[0].get("display")),
+        "drug": _codeable_concept_text(m.get("medicationCodeableConcept")),
         "dose_text": dosage.get("text"),
         "started": m.get("authoredOn"),
     }
 
 
 def _format_vital(v: dict) -> dict:
-    code = v.get("code", {}).get("coding", [{}])[0].get("display") or v.get("code", {}).get("text")
+    code = _codeable_concept_text(v.get("code"))
     return {
         "id": v["id"],
         "name": code,
