@@ -43,6 +43,19 @@ async def resolve_patient(
     if not matches:
         return {"data": {"found": False, "query": query}, "sources": []}
 
+    if len(matches) > 1:
+        return {
+            "data": {
+                "found": False,
+                "ambiguous": True,
+                "query": query,
+                "alternatives": [
+                    {"patient_id": p["id"], "name": _format_name(p)} for p in matches
+                ],
+            },
+            "sources": [_ref(p) for p in matches],
+        }
+
     best = matches[0]
     return {
         "data": {
